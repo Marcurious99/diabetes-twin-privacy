@@ -43,19 +43,27 @@ def cmd_demo(args):
     person = generate_persona(7, seed=args.seed)
     cfg = Config(PolicyEngine(args.tier), _instrument(args), make_backend(args.backend), args.mode, args.budget)
     print(f"Synthetic person {person.id}; tier={args.tier}, mode={args.mode}, budget={args.budget} bits/attribute")
-    print("Calibrating the reference adversary on a separate synthetic population ...")
-    attackers = calibrate(cfg, n=args.n_train)
-    truth = {a: person.record[a] for a in attackers}
+    print("Calibrating the reference adversary and the population bound on separate synthetic people ...")
+    cal = calibrate(cfg, n=args.n_train, k_max=args.runs)
+    limit = cal.release_limit(args.budget)
+    print(f"  release limit for this configuration: {limit} of {cal.k_max} calibrated releases "
+          "(runs beyond it are refused before the model is called)")
+    for a, b in cal.bounds.items():
+        print(f"    {a}: " + " ".join(f"k{k}={v:.2f}" for k, v in b.items()))
+    truth = {a: person.record[a] for a in cal.attackers}
     for i in range(args.runs):
-        receipt, release = governed_run(person.record, "local-pseudonym-001", cfg, attackers, ledger, seed=i)
+        receipt, release = governed_run(person.record, "local-pseudonym-001", cfg, cal, ledger, seed=i)
+        if release is None:
+            print(f"  run {i + 1}: REFUSED ({receipt['event']}); model not contacted")
+            continue
         bits = ledger.entries[-1]["private"]["cumulative_bits"]
-        status = "released" if release else "WITHHELD (budget)"
-        print(f"  run {i + 1}: {status}; cumulative bits " + ", ".join(f"{a}={b:.2f}" for a, b in bits.items()))
+        print(f"  run {i + 1}: released; your cumulative bits (private) "
+              + ", ".join(f"{a}={b:.2f}" for a, b in bits.items()))
     rejected = sorted({(r['field'], r['reason']) for r in ledger.receipts()[0]["policy"]["rejected"]})
     print("  blocked at input boundary:", ", ".join(f"{f} ({why})" for f, why in rejected))
     ledger.append(*_withdrawal(ledger))
-    governed_run(person.record, "local-pseudonym-001", cfg, attackers, ledger, seed=99)
-    summary = ledger.summary(attackers, truth)
+    governed_run(person.record, "local-pseudonym-001", cfg, cal, ledger, seed=99)
+    summary = ledger.summary(cal.attackers, truth)
     ledger.export_public(os.path.join(out, "receipts.public.jsonl"))
     with open(os.path.join(out, "ledger_summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
@@ -99,7 +107,7 @@ def main(argv=None):
     ap.add_argument("--k-max", type=int, default=4)
     ap.add_argument("--tier", default="standard", choices=list(TIERS))
     ap.add_argument("--mode", default="scores", choices=list(OUTPUT_MODES))
-    ap.add_argument("--budget", type=float, default=1.0)
+    ap.add_argument("--budget", type=float, default=0.75)
     ap.add_argument("--runs", type=int, default=8)
     args = ap.parse_args(argv)
     if args.command == "verify":

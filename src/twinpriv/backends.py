@@ -4,7 +4,7 @@
 
 * ``MockBackend``   – deterministic simulated twin; no network, no key. Used by the tests
                       and by the one-command reproduction.
-* ``OllamaBackend`` – local open-weights model through an Ollama server (no paid licence).
+* ``OllamaBackend`` – local open-weights model through an Ollama server (no paid license).
 * ``OpenAIBackend`` – hosted model; optional, needs ``pip install twinpriv[openai]`` and a key.
 
 Every backend sees ONLY the prompt the twin builds from policy-approved fields, so the
@@ -70,18 +70,28 @@ class MockBackend(Backend):
 
     @staticmethod
     def _estimate(p: dict) -> dict:
+        """The simulated twin's OWN model of burden, deliberately different from the truth.
+
+        It does not share the ground-truth formula in ``personas.latent_burden``. Like a
+        language model reasoning from a profile, it relies on salient facts and common
+        stereotypes: it ignores sleep and diagnosis duration, over-weights the dramatic
+        events (hypos, hospital stays, anxiety) and under-weights everyday
+        self-management, then pulls every estimate toward the middle of the scale.
+        Utility numbers therefore include a realistic misspecification error.
+        """
         num = lambda k, d: float(p[k]) if k in p else d  # noqa: E731
-        hypo = {"rare": 0.0, "weekly": 0.8, "daily": 1.6}.get(p.get("hypo_frequency"), 0.6)
-        hosp = {"none": 0.0, "occasional": 0.6, "frequent": 1.3}.get(p.get("hospital_admissions"), 0.4)
-        conf, adh = num("confidence", 3.3), num("diet_adherence", 3.3)
-        return {
-            "symptoms": 0.6 + hypo + 0.5 * hosp + max(0.0, 8.0 - num("sleep_hours", 8.0)) * 0.3,
-            "treatment": 0.4 + 0.35 * (5 - adh) + 0.3 * (5 - conf)
-                         + (0.5 if p.get("insulin_regimen") == "injections" else 0.0)
-                         + (0.6 if p.get("comorbidity") == "coeliac" else 0.0),
-            "worry": 0.5 + 0.4 * (5 - conf) + 0.6 * hypo + 0.5 * hosp
-                     + (1.2 if p.get("comorbidity") == "anxiety" else 0.0),
+        hypo = {"rare": 0.2, "weekly": 1.2, "daily": 2.0}.get(p.get("hypo_frequency"), 0.8)
+        hosp = {"none": 0.0, "occasional": 1.0, "frequent": 1.8}.get(p.get("hospital_admissions"), 0.5)
+        conf, adh = num("confidence", 3.0), num("diet_adherence", 3.0)
+        anxiety = 0.8 if p.get("comorbidity") == "anxiety" else 0.0
+        raw = {
+            "symptoms": 0.5 + 0.8 * hypo + 0.3 * hosp + 0.3 * anxiety,
+            "treatment": 0.8 + 0.25 * (5 - adh) + 0.15 * (5 - conf)
+                         + (0.3 if p.get("insulin_regimen") == "injections" else 0.0)
+                         + (0.3 if p.get("comorbidity", "none") != "none" else 0.0),
+            "worry": 0.7 + 0.25 * (5 - conf) + 0.5 * hypo + 0.6 * hosp + anxiety,
         }
+        return {d: 1.6 + 0.75 * (v - 1.6) for d, v in raw.items()}  # shrink toward the middle
 
     @staticmethod
     def _explain(p: dict, domain: str, answer: int, rng: random.Random) -> str:

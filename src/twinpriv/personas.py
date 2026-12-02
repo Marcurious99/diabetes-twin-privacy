@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Szigeti Mark Bence
 # SPDX-License-Identifier: Apache-2.0
-"""Seeded generator of fully synthetic paediatric diabetes personas.
+"""Seeded generator of fully synthetic pediatric diabetes personas.
 
 No real person is described. The generator also writes a *latent* burden per domain,
 which gives every persona a known ground truth. That ground truth is what makes both

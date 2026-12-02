@@ -15,7 +15,9 @@ authors = [{ name = "Szigeti Mark Bence" }]
 dependencies = []
 
 [project.optional-dependencies]
-openai = ["openai>=2.0"]
+openai = [
+    "openai>=2.0",
+]
 
 [project.scripts]
 twin-demo = "twinpriv.cli:main"

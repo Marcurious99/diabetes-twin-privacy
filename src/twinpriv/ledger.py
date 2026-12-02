@@ -5,7 +5,8 @@
 Each entry has a PUBLIC part (the value-free receipt) and a PRIVATE part (the attacker's
 log-likelihoods for this release). The private part never leaves the person's device;
 with it, the person can compute how much an adversary who saw ALL past releases could
-learn about each sensitive attribute, and refuse a release that would exceed the budget.
+learn about each sensitive attribute. (The release DECISION uses a population bound
+instead, so that the public receipts reveal nothing about the person; see pipeline.py.)
 """
 
 import json
@@ -59,7 +60,7 @@ class Ledger:
         out = {
             "runs": len(runs),
             "released": sum(r["released"] for r in runs),
-            "withheld_over_budget": sum(1 for r in runs if not r["released"]),
+            "refused_over_release_limit": sum(1 for r in rs if r["event"] == "refused_limit"),
             "refused_after_withdrawal": sum(1 for r in rs if r["event"] == "refused_withdrawn"),
             "rejected_field_attempts": dict(rejected),
             "distinct_configurations": len({r["config_id"] for r in runs}),

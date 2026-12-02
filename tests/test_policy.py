@@ -4,7 +4,7 @@ import pytest
 
 from twinpriv.backends import parse_profile
 from twinpriv.personas import generate_population
-from twinpriv.policy import TIERS, PolicyEngine, PolicyViolation
+from twinpriv.policy import TIERS, PolicyEngine, PolicyViolation, assert_prompt_clean
 from twinpriv.schema import FIELDS, PROHIBITED_ROLES
 from twinpriv.twin import build_system_prompt
 
@@ -41,3 +41,26 @@ def test_public_decision_has_no_values():
     public = repr(PolicyEngine("expanded").apply(p.record).public())
     for name in ("name", "birth_date", "postcode", "notes"):
         assert str(p.record[name]) not in public
+
+
+def _scan(prompt, **record):
+    d = PolicyEngine("minimal").apply(record)
+    assert_prompt_clean(prompt, record, d)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Profile: DORA, born 12.03.2014",       # reformatted date, case and accent folded
+    "Name: dora",                            # partial name
+    "Lives near 1053",                       # postcode
+    "Note: reports daily hypos at school",   # three consecutive words of the free text
+])
+def test_prompt_scan_catches_reformatted_traces(prompt):
+    with pytest.raises(PolicyViolation):
+        _scan(prompt, name="Dóra Kiss", birth_date="2014-03-12", postcode="1053",
+              notes="Synthetic note: reports daily hypos.")
+
+
+def test_prompt_scan_ignores_ordinary_overlap():
+    # "weekly" and "daily" are also legitimate field values; single words of the
+    # free text must not trigger the scan.
+    _scan("Physical activity: weekly\nHypoglycaemia: daily", notes="reports weekly hypos, daily stress")

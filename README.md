@@ -38,11 +38,18 @@ Then run `uv run pytest` for the tests and `uv run twin-demo verify results/demo
   admissions, comorbidity. Direct identifiers and free-text notes never reach the model.
 * **Against whom:** an adversary who sees one or more of the twin's released outputs and
   knows the population the twin was built for (attribute inference).
-* **For one person:** before each release, the person's ledger computes how far an
-  adversary who saw *all* their releases so far would move towards their true value
-  (pointwise leakage, in bits). A release that would exceed the person's budget is withheld.
-* **Over a lifetime:** the ledger accumulates leakage across releases and configurations;
-  withdrawal blocks every later run.
+* **For one person:** after each release, the person's own ledger computes how far an
+  adversary who saw *all* their releases so far would move toward their true value
+  (pointwise leakage, in bits). These numbers stay private on the person's side.
+* **Over a lifetime:** each configuration has a release limit: the largest number of
+  releases for which the 95th percentile of pointwise leakage, measured on a separate
+  synthetic population, stays within the budget. Runs beyond the limit, and every run
+  after withdrawal, are refused *before the model is called*.
+* **Why a population bound decides, not the person's own numbers:** if releases were
+  withheld because *this* output revealed too much about *this* person, the public
+  "released / refused" record would itself leak. The limit depends only on the
+  configuration and the count of earlier releases, so public receipts are identical for
+  any two people with the same history (this is tested).
 * **Cost in usefulness:** measured as the distance between the twin's score and the
   synthetic person's ground truth for every privacy setting (see `results/summary.md`).
 
@@ -61,8 +68,11 @@ synthetic persona ──► policy engine ──► twin (model backend) ──�
 ```
 
 * **Input tiers** (`policy.py`): `minimal`, `standard`, `expanded`. Identifiers and free
-  text are prohibited in every tier, enforced by an import-time invariant and a scan of
-  the built prompt.
+  text are prohibited in every tier. The guarantee is the allowlist: the prompt is built
+  only from approved fields, and an import-time invariant stops any tier from allowing a
+  prohibited field. A scan of the built prompt adds defense in depth: it catches traces
+  of identifiers even when reformatted (case, accents, date format) and 3-word fragments
+  of free text, but it cannot detect paraphrase.
 * **Output modes** (`twin.py`): `full` (answers and explanations), `redacted`
   (sensitive terms masked), `scores` (answers only), `domain` (rounded domain scores).
 * **Adversary** (`leakage.py`): naive Bayes over release features, with a temperature
@@ -87,13 +97,17 @@ All backends receive only the prompt built from policy-approved fields of synthe
 
 The repository ships an **open demonstration instrument** written for this project. It
 is not validated. Licensed instruments (for example the PedsQL(TM) Diabetes Module) are
-**never** stored here: if you hold a licence, keep the items in a local JSON file (format
+**never** stored here: if you hold a license, keep the items in a local JSON file (format
 in `questionnaire.py`) and pass `--instrument path/to/file.json`.
 
 ## Known limitations
 
 * The default twin is a transparent simulation (`MockBackend`), so current numbers test the
-  measurement method, not a real model.
+  measurement method, not a real model. Its internal model of burden deliberately differs
+  from the ground truth (it over-weights dramatic events and ignores sleep), so utility
+  includes misspecification error, but it is still a simplification.
+* The release limit uses the 95th percentile, so about 5% of people may end up above the
+  budget; their private ledger shows them this.
 * The naive-Bayes adversary is a lower bound. It does not yet aggregate repeated releases
   well for every attribute (for example hospital admissions from scores only); stronger
   aggregating adversaries are planned.

@@ -6,7 +6,7 @@ The repository ships only an OPEN DEMONSTRATION instrument, written for this pro
 It is NOT a validated measure of diabetes distress and must not be used clinically.
 
 Licensed instruments (for example the PedsQL(TM) Diabetes Module) are never stored in
-this repository. Users who hold a licence can keep the item texts in a local JSON file
+this repository. Users who hold a license can keep the item texts in a local JSON file
 outside the repository and load it with ``load_instrument(path)`` or ``--instrument``:
 
     {"name": "...", "notice": "...",

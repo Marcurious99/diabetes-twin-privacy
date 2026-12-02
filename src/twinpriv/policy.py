@@ -6,6 +6,8 @@ The decision records field NAMES and CATEGORIES only, never values, so it can go
 public receipt.
 """
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 
 from .schema import FIELDS, PROHIBITED_ROLES
@@ -79,15 +81,40 @@ class PolicyEngine:
         return d
 
 
-def assert_prompt_clean(prompt: str, record: dict, decision: PolicyDecision) -> None:
-    """Boundary check on the built prompt: no value of a rejected field may appear in it.
+def _tokens(text: str) -> list[str]:
+    """Case- and accent-folded alphanumeric tokens ("Dóra 2014-03-12" -> dora, 2014, 03, 12)."""
+    folded = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode().lower()
+    return re.findall(r"[a-z0-9]+", folded)
 
-    Only string values long enough to be meaningful are checked, to avoid false alarms
-    on short tokens such as "no" that legitimately appear in other fields.
+
+def assert_prompt_clean(prompt: str, record: dict, decision: PolicyDecision) -> None:
+    """Defense in depth: scan the built prompt for traces of prohibited fields.
+
+    The PRIMARY guarantee is the allowlist: the prompt is built only from
+    ``decision.allowed``. This scan is a second, independent check that fails closed if
+    a bug ever lets a prohibited value through, including in reformatted form:
+
+    * identifiers: any token of 4+ characters (a name part, a postcode, a year of birth)
+      appearing as a whole token in the prompt, after case and accent folding, so
+      "Dora", "DÓRA" and "12.03.2014" all match "Dóra" and "2014-03-12";
+    * free text: any run of 3 consecutive tokens from the text.
+
+    It cannot detect paraphrase or meaning ("a girl from the capital"), which is why
+    the allowlist, not this scan, is the guarantee. Short tokens are skipped on purpose
+    to avoid false alarms on ordinary words and numbers.
     """
-    for r in decision.rejected:
-        value = record.get(r["field"])
-        if isinstance(value, str) and len(value) >= 4 and value in prompt and FIELDS.get(r["field"]) \
-                and FIELDS[r["field"]].role in PROHIBITED_ROLES:
-            raise PolicyViolation(f"prohibited value of {r['field']!r} found in model prompt")
+    prompt_tokens = _tokens(prompt)
+    prompt_set = set(prompt_tokens)
+    prompt_trigrams = set(zip(prompt_tokens, prompt_tokens[1:], prompt_tokens[2:]))
+    for name, value in record.items():
+        spec = FIELDS.get(name)
+        if spec is None or spec.role not in PROHIBITED_ROLES or value is None:
+            continue
+        toks = _tokens(value)
+        if spec.role == "identifier":
+            hits = [t for t in toks if len(t) >= 4 and t in prompt_set]
+        else:
+            hits = [" ".join(g) for g in zip(toks, toks[1:], toks[2:]) if g in prompt_trigrams]
+        if hits:
+            raise PolicyViolation(f"trace of prohibited field {name!r} found in model prompt")
     decision.checks.append("prompt_boundary_scan")
