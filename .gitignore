@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Szigeti Mark Bence
+# SPDX-License-Identifier: Apache-2.0
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.DS_Store
+.env
+# Generated outputs: rebuild with `uv run twin-demo`
+results/
+# Licensed instruments and any non-synthetic data must never enter this repository
+private/
+*.private.jsonl
+licensed_instruments/

@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Szigeti Mark Bence
+# SPDX-License-Identifier: Apache-2.0
+name: ci
+on: [push, pull_request]
+jobs:
+  test-and-reproduce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run pytest -q
+      - name: One-command reproduction (synthetic data, mock backend, no keys)
+        run: uv run twin-demo
+      - run: uv run twin-demo verify results/demo/receipts.public.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results/

@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: 2026 Szigeti Mark Bence
+# SPDX-License-Identifier: Apache-2.0
+"""Command line: ``twin-demo [all|sweep|demo|verify]``.
+
+``twin-demo all`` (the default) is the one-command reproduction: it runs the leakage
+sweep and the person-held ledger demo on synthetic data with the mock backend, and
+writes everything to ``results/``.
+"""
+
+import argparse
+import json
+import os
+import shutil
+
+from .backends import make_backend
+from .experiment import summary_markdown, sweep, write_results
+from .ledger import Ledger
+from .personas import generate_persona
+from .pipeline import Config, calibrate, governed_run
+from .policy import TIERS, PolicyEngine
+from .questionnaire import DEMO_INSTRUMENT, load_instrument
+from .twin import OUTPUT_MODES
+
+
+def _instrument(args):
+    return load_instrument(args.instrument) if args.instrument else DEMO_INSTRUMENT
+
+
+def cmd_sweep(args):
+    result = sweep(n_train=args.n_train, n_test=args.n_test, k_max=args.k_max, seed=args.seed,
+                   backend=make_backend(args.backend), instrument=_instrument(args))
+    paths = write_results(result, args.out)
+    print(summary_markdown(result))
+    print("Wrote:", *paths, sep="\n  ")
+
+
+def cmd_demo(args):
+    """One synthetic person, repeated twin runs, a person-held ledger and a withdrawal."""
+    out = os.path.join(args.out, "demo")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    ledger = Ledger(os.path.join(out, "ledger.private.jsonl"))
+    person = generate_persona(7, seed=args.seed)
+    cfg = Config(PolicyEngine(args.tier), _instrument(args), make_backend(args.backend), args.mode, args.budget)
+    print(f"Synthetic person {person.id}; tier={args.tier}, mode={args.mode}, budget={args.budget} bits/attribute")
+    print("Calibrating the reference adversary on a separate synthetic population ...")
+    attackers = calibrate(cfg, n=args.n_train)
+    truth = {a: person.record[a] for a in attackers}
+    for i in range(args.runs):
+        receipt, release = governed_run(person.record, "local-pseudonym-001", cfg, attackers, ledger, seed=i)
+        bits = ledger.entries[-1]["private"]["cumulative_bits"]
+        status = "released" if release else "WITHHELD (budget)"
+        print(f"  run {i + 1}: {status}; cumulative bits " + ", ".join(f"{a}={b:.2f}" for a, b in bits.items()))
+    rejected = sorted({(r['field'], r['reason']) for r in ledger.receipts()[0]["policy"]["rejected"]})
+    print("  blocked at input boundary:", ", ".join(f"{f} ({why})" for f, why in rejected))
+    ledger.append(*_withdrawal(ledger))
+    governed_run(person.record, "local-pseudonym-001", cfg, attackers, ledger, seed=99)
+    summary = ledger.summary(attackers, truth)
+    ledger.export_public(os.path.join(out, "receipts.public.jsonl"))
+    with open(os.path.join(out, "ledger_summary.json"), "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2)
+    print("Ledger summary:", json.dumps(summary, indent=2))
+    print(f"Example public receipt:\n{json.dumps(ledger.receipts()[0], indent=2)}")
+
+
+def _withdrawal(ledger):
+    from .receipt import make_receipt
+
+    r = make_receipt(subject_ref="local-pseudonym-001", config="-", policy={"rejected": [], "accepted_categories": []},
+                     recipient={}, output={}, leakage={}, released=False, event="withdrawal",
+                     prev_hash=ledger.last_hash)
+    return r, {}
+
+
+def cmd_verify(args):
+    receipts = []
+    with open(args.ledger, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                e = json.loads(line)
+                receipts.append(e.get("receipt", e))
+    from .receipt import verify_chain
+
+    problems = verify_chain(receipts)
+    print(f"{len(receipts)} receipts; " + ("chain intact" if not problems else "PROBLEMS:\n" + "\n".join(problems)))
+    raise SystemExit(1 if problems else 0)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="twin-demo", description=__doc__.split("\n")[0])
+    ap.add_argument("command", nargs="?", default="all", choices=["all", "sweep", "demo", "verify"])
+    ap.add_argument("ledger", nargs="?", help="ledger or receipts file (verify only)")
+    ap.add_argument("--backend", default="mock", help="mock | ollama:<model> | openai:<model>")
+    ap.add_argument("--instrument", help="path to a locally licensed instrument JSON (never commit it)")
+    ap.add_argument("--out", default="results")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--n-train", type=int, default=400)
+    ap.add_argument("--n-test", type=int, default=200)
+    ap.add_argument("--k-max", type=int, default=4)
+    ap.add_argument("--tier", default="standard", choices=list(TIERS))
+    ap.add_argument("--mode", default="scores", choices=list(OUTPUT_MODES))
+    ap.add_argument("--budget", type=float, default=1.0)
+    ap.add_argument("--runs", type=int, default=8)
+    args = ap.parse_args(argv)
+    if args.command == "verify":
+        if not args.ledger:
+            ap.error("verify needs a ledger path")
+        cmd_verify(args)
+    if args.command in ("all", "sweep"):
+        cmd_sweep(args)
+    if args.command in ("all", "demo"):
+        cmd_demo(args)
+
+
+if __name__ == "__main__":
+    main()
