@@ -35,19 +35,26 @@ class Attacker:
         self.alpha = alpha
         self.temperatures: dict[int, float] = {1: 1.0}
         self.prior: dict = {}
+        self.values: list = []
         self._counts: dict = {}
         self._n: Counter = Counter()
 
     def _fit_counts(self, people: list[list[set]], labels: list) -> None:
         flat = [(f, y) for rels, y in zip(people, labels) for f in rels]
-        self._n = Counter(y for _, y in flat)
-        self.prior = {v: c / len(labels) for v, c in Counter(labels).items()}
+        # Every value seen anywhere in the data keeps a (smoothed) place, so a value that
+        # is rare or absent in one split never breaks the posterior.
+        self._n = Counter({v: 0 for v in self.values})
+        self._n.update(y for _, y in flat)
+        counts = Counter(labels)
+        self.prior = {v: (counts[v] + self.alpha) / (len(labels) + self.alpha * len(self.values))
+                      for v in self.values}
         self._counts = defaultdict(Counter)
         for feats, y in flat:
             self._counts[y].update(feats)
 
     def fit(self, people: list[list[set]], labels: list, seed: int = 0) -> "Attacker":
         """``people[i]`` is the list of releases of person i (one or more)."""
+        self.values = sorted(set(labels), key=str)
         idx = list(range(len(labels)))
         random.Random(seed).shuffle(idx)
         cut = int(0.8 * len(idx))

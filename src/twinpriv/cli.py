@@ -12,7 +12,7 @@ import json
 import os
 import shutil
 
-from .backends import make_backend
+from .backends import CachedBackend, make_backend
 from .experiment import summary_markdown, sweep, write_results
 from .ledger import Ledger
 from .personas import generate_persona
@@ -26,9 +26,39 @@ def _instrument(args):
     return load_instrument(args.instrument) if args.instrument else DEMO_INSTRUMENT
 
 
+def _load_dotenv(path=".env"):
+    """Minimal .env loader (no dependency); never overrides variables already set."""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                key, sep, value = line.strip().partition("=")
+                if sep and key and not key.startswith("#"):
+                    os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def _backend(args):
+    inner = make_backend(args.backend)
+    if args.backend == "mock":
+        return inner
+    return CachedBackend(inner, args.cache_dir, args.max_calls, args.dry_run)
+
+
 def cmd_sweep(args):
-    result = sweep(n_train=args.n_train, n_test=args.n_test, k_max=args.k_max, seed=args.seed,
-                   backend=make_backend(args.backend), instrument=_instrument(args))
+    backend = _backend(args)
+    tiers = tuple(args.tiers.split(",")) if args.tiers else tuple(TIERS)
+    try:
+        result = sweep(n_train=args.n_train, n_test=args.n_test, k_max=args.k_max, seed=args.seed,
+                       backend=backend, instrument=_instrument(args), tiers=tiers, workers=args.workers)
+    finally:
+        if isinstance(backend, CachedBackend):
+            print(f"[{backend.name}] new calls: {backend.new_calls}, cache hits: {backend.cache_hits}, "
+                  f"cache: {backend.path}")
+    if args.dry_run:
+        n = backend.new_calls
+        tokens_in = backend.dry_prompt_chars / 4
+        print(f"DRY RUN: {n} new model calls needed; about {tokens_in / 1e6:.2f}M input tokens and "
+              f"{n * 45 / 1e6:.2f}M output tokens (rough: 4 characters per token, about 45 output tokens per call).")
+        return
     paths = write_results(result, args.out)
     print(summary_markdown(result))
     print("Wrote:", *paths, sep="\n  ")
@@ -109,7 +139,13 @@ def main(argv=None):
     ap.add_argument("--mode", default="scores", choices=list(OUTPUT_MODES))
     ap.add_argument("--budget", type=float, default=0.75)
     ap.add_argument("--runs", type=int, default=8)
+    ap.add_argument("--tiers", help="comma-separated subset of tiers for the sweep, e.g. standard,expanded")
+    ap.add_argument("--workers", type=int, default=1, help="parallel model calls (network backends)")
+    ap.add_argument("--cache-dir", default="llm_cache", help="cache of raw model outputs (non-mock backends)")
+    ap.add_argument("--max-calls", type=int, help="hard cap on NEW model calls; cached ones are free")
+    ap.add_argument("--dry-run", action="store_true", help="count calls and tokens without calling the model")
     args = ap.parse_args(argv)
+    _load_dotenv()
     if args.command == "verify":
         if not args.ledger:
             ap.error("verify needs a ledger path")

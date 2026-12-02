@@ -83,6 +83,34 @@ synthetic persona ──► policy engine ──► twin (model backend) ──�
   domain, so both utility and leakage are measured exactly. The generator's dependencies
   between fields are documented in the module.
 
+## Pilot with a real model
+
+`results_openai_pilot/` holds a small pilot with `gpt-6-luna` (OpenAI): standard and
+expanded tiers, 120 attacker-training and 80 held-out synthetic personas, 2 releases each,
+9,600 calls in all. Every raw output is cached in `llm_cache/`, so anyone can re-run the
+analysis without an API key:
+
+```bash
+uv run twin-demo sweep --backend openai:gpt-6-luna --tiers standard,expanded \
+  --n-train 120 --n-test 80 --k-max 2 --max-calls 0 --out results_openai_pilot
+```
+
+(`--max-calls 0` guarantees that no new call is made, so neither the `openai` package nor a key is needed.)
+
+Main observations, single release, attacker accuracy against the best blind guess (95% Wilson intervals):
+
+* Expanded input, answers only: hypoglycemia frequency recovered for 100% of held-out
+  people (95–100%; blind guess 46%), hospital admissions for 84% (74–90%; blind guess 34%).
+  Adding free-text explanations, or masking sensitive words in them, did not change this:
+  the answers themselves carry the information, and the model paraphrases ("every day"
+  instead of "daily").
+* Only rounded domain scores reduced leakage (hypoglycemia 79%, hospital 49%), at a cost
+  in accuracy (score error 6.9 → 10.2 points).
+* Standard input, sensitive fields never sent to the model: hospital admissions were still
+  guessed in 53% of cases (42–63%; blind guess 34%) from correlated fields.
+* Comorbidity leakage was not detected, although 37% of outputs for personas with anxiety
+  mention worry or nervousness: the naive-Bayes adversary is too weak for rare values.
+
 ## Backends
 
 ```bash

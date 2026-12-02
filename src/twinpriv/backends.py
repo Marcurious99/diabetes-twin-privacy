@@ -13,8 +13,11 @@ policy engine fully decides what the model can know.
 
 import hashlib
 import json
+import os
 import random
 import re
+import threading
+import time
 import urllib.request
 
 from .schema import FIELDS
@@ -133,17 +136,90 @@ class OllamaBackend(Backend):
 class OpenAIBackend(Backend):
     recipient_class = "external-api"
 
-    def __init__(self, model: str):
-        from openai import OpenAI  # optional dependency
-
-        self.client, self.model = OpenAI(), model
+    def __init__(self, model: str, retries: int = 6):
+        self.model, self.retries, self._client = model, retries, None
         self.name = f"openai:{model}"
 
+    @property
+    def client(self):
+        # Created on first real call, so cached re-runs need neither the package nor a key.
+        if self._client is None:
+            from openai import OpenAI  # optional dependency
+
+            self._client = OpenAI(max_retries=0, timeout=120)
+        return self._client
+
     def complete(self, system: str, user: str, seed: int = 0) -> str:
-        return self.client.responses.create(model=self.model, instructions=system, input=user).output_text
+        # The Responses API has no sampling seed: ``seed`` is a replicate index, made
+        # distinct by the cache key, and samples differ through the model's own sampling.
+        for attempt in range(self.retries + 1):
+            try:
+                return self.client.responses.create(model=self.model, instructions=system, input=user).output_text
+            except Exception as e:  # rate limits, timeouts, transient server errors
+                status = getattr(e, "status_code", None)
+                if attempt == self.retries or (status is not None and status < 500 and status != 429):
+                    raise
+                time.sleep(min(60, 2 ** attempt + random.random()))
 
     def describe(self) -> dict:
         return {**super().describe(), "model": self.model}
+
+
+class CallLimitReached(RuntimeError):
+    pass
+
+
+class CachedBackend(Backend):
+    """Wraps any backend with an on-disk cache, a hard cap on new calls, and a dry run.
+
+    The cache is a JSONL file of {key, system, user, seed, output}. It holds only
+    synthetic, policy-filtered prompts, so it can be published: anyone can then re-run
+    the analysis from the cached outputs without an API key.
+    """
+
+    def __init__(self, inner: Backend, cache_dir: str = "llm_cache", max_calls: int | None = None,
+                 dry_run: bool = False):
+        self.inner, self.max_calls, self.dry_run = inner, max_calls, dry_run
+        self.name, self.recipient_class = inner.name, inner.recipient_class
+        self.path = os.path.join(cache_dir, re.sub(r"[^A-Za-z0-9_.-]+", "_", inner.name) + ".jsonl")
+        self._lock = threading.Lock()
+        self.new_calls = self.cache_hits = 0
+        self.dry_prompt_chars = 0
+        self._cache: dict[str, str] = {}
+        if os.path.exists(self.path):
+            with open(self.path, encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        e = json.loads(line)
+                        self._cache[e["key"]] = e["output"]
+
+    @staticmethod
+    def key(name: str, system: str, user: str, seed: int) -> str:
+        return hashlib.sha256(json.dumps([name, system, user, seed]).encode()).hexdigest()
+
+    def complete(self, system: str, user: str, seed: int = 0) -> str:
+        k = self.key(self.inner.name, system, user, seed)
+        with self._lock:
+            if k in self._cache:
+                self.cache_hits += 1
+                return self._cache[k]
+            if self.max_calls is not None and self.new_calls >= self.max_calls:
+                raise CallLimitReached(f"--max-calls {self.max_calls} reached; cached results are kept")
+            self.new_calls += 1
+            if self.dry_run:
+                self.dry_prompt_chars += len(system) + len(user)
+                return "2; Explanation: dry run"
+        out = self.inner.complete(system, user, seed)
+        with self._lock:
+            self._cache[k] = out
+            os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"key": k, "system": system, "user": user, "seed": seed, "output": out},
+                                   ensure_ascii=False) + "\n")
+        return out
+
+    def describe(self) -> dict:
+        return self.inner.describe()
 
 
 def make_backend(spec: str) -> Backend:
